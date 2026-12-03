@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>نقاشی با انگشت – نسخه‌ی حرفه‌ای</title>
+<style>
+:root{--bg:#0d1117;--ink:#eef1f5;--mut:#98a2b3;--acc:#3ddc97;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:#000;color:var(--ink);font-family:Vazirmatn,Tahoma,system-ui,sans-serif;overflow:hidden}
+#stage{position:relative;height:100%;display:flex;align-items:center;justify-content:center}
+#box{position:relative;max-width:100%;max-height:100%;height:100%;aspect-ratio:3/4;background:var(--bg);overflow:hidden}
+#box video,#box canvas{position:absolute;inset:0;width:100%;height:100%}
+#v{object-fit:fill}
+#tools{position:absolute;top:calc(8px + env(safe-area-inset-top,0px));right:8px;bottom:8px;display:flex;flex-direction:column;flex-wrap:wrap;gap:6px;align-content:flex-start;pointer-events:auto;z-index:3}
+.vb{width:42px;height:42px;border-radius:12px;border:2px solid #fff3;font-size:18px;color:#fff;cursor:pointer;padding:0;
+ background:linear-gradient(to top,#3ddc97cc calc(var(--p,0)*1%),#000a 0)}
+.vb.on{border-color:#fff}
+.vb.sw{border-radius:50%}
+#mode,#toast{position:absolute;left:10px;background:#000a;padding:6px 12px;border-radius:99px;font-size:14px;pointer-events:none}
+#mode{top:calc(10px + env(safe-area-inset-top,0px))}
+#toast{bottom:16px;left:50%;transform:translateX(-50%);background:var(--acc);color:#06281a;font-weight:700;opacity:0;transition:opacity .25s}
+#start{position:absolute;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;background:var(--bg);text-align:center;padding:24px;z-index:9}
+#start h1{font-size:26px}
+#start p{color:var(--mut);max-width:360px;line-height:2;font-size:15px}
+.go{font:inherit;background:var(--acc);color:#06281a;border:0;border-radius:10px;font-weight:700;padding:12px 28px;font-size:17px;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="box">
+    <video id="v" playsinline muted></video>
+    <canvas id="paint"></canvas>
+    <canvas id="fx"></canvas>
+    <div id="tools">
+      <button class="vb sw on" style="background:#ff4d6d" data-a="color" data-c="#ff4d6d" aria-label="قرمز"></button>
+      <button class="vb sw" style="background:#ffd166" data-a="color" data-c="#ffd166" aria-label="زرد"></button>
+      <button class="vb sw" style="background:#3ddc97" data-a="color" data-c="#3ddc97" aria-label="سبز"></button>
+      <button class="vb sw" style="background:#4cc9f0" data-a="color" data-c="#4cc9f0" aria-label="آبی"></button>
+      <button class="vb sw" style="background:#fff" data-a="color" data-c="#ffffff" aria-label="سفید"></button>
+      <button class="vb" data-a="minus" aria-label="نازک‌تر">−</button>
+      <button class="vb" data-a="plus" aria-label="ضخیم‌تر">+</button>
+      <button class="vb" data-a="undo" aria-label="برگرد">↶</button>
+      <button class="vb" data-a="redo" aria-label="دوباره">↷</button>
+      <button class="vb on" data-a="auto" aria-label="اشکال خودکار">⬡</button>
+      <button class="vb" data-a="neon" aria-label="قلم نئون">✨</button>
+      <button class="vb" data-a="bg" aria-label="پس‌زمینه">🎥</button>
+      <button class="vb" data-a="clear" aria-label="پاک کردن همه">🗑</button>
+      <button class="vb" data-a="save" aria-label="ذخیره">💾</button>
+      <button class="vb" data-a="flip" aria-label="تعویض دوربین">🔄</button>
+    </div>
+    <div id="mode">دستت رو جلوی دوربین بگیر</div>
+    <div id="toast"></div>
+    <div id="start">
+      <h1>نقاشی با انگشت</h1>
+      <p>🤏 نیشگون شست و اشاره: نقاشی<br>☝️ حرکت آزاد: فقط نشانگر<br>🖐️ کف دست باز: پاک‌کن<br>روی هر دکمه حدود یک ثانیه نشانگر رو نگه دار تا فعال بشه.<br>⬡ خط و دایره و مثلث و مستطیل رو خودکار صاف می‌کنه.</p>
+      <button class="go" id="go">شروع دوربین</button>
+      <small id="msg" style="color:var(--mut)"></small>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+const $ = id => document.getElementById(id);
+const v = $('v'), paint = $('paint'), fx = $('fx'), box = $('box');
+const pc = paint.getContext('2d', { willReadFrequently: true }), fc = fx.getContext('2d');
+let color = '#ff4d6d', size = 8, neon = false, auto = true, bgCam = true, facing = 'user';
+let stream, hands, running = false;
+let sm = null, pinch = false, palmN = 0, erasing = false;
+let stroke = false, pts = [], snap = null, lw = 8;
+let hist = [], redoS = [];
+let dwellEl = null, dwellT = 0, fired = false;
+
+/* ---------- ابزارها ---------- */
+function toast(t) { const e = $('toast'); e.textContent = t; e.style.opacity = 1; clearTimeout(toast.h); toast.h = setTimeout(() => e.style.opacity = 0, 1200); }
+function commit() { hist.push(pc.getImageData(0, 0, paint.width, paint.height)); if (hist.length > 25) hist.shift(); redoS = []; }
+function act(b) {
+  const a = b.dataset.a;
+  if (a === 'color') { document.querySelectorAll('[data-a=color]').forEach(x => x.classList.remove('on')); b.classList.add('on'); color = b.dataset.c; }
+  else if (a === 'minus') { size = Math.max(3, size - 3); toast('ضخامت ' + size); }
+  else if (a === 'plus') { size = Math.min(30, size + 3); toast('ضخامت ' + size); }
+  else if (a === 'undo') { if (hist.length > 1) { redoS.push(hist.pop()); pc.putImageData(hist[hist.length - 1], 0, 0); } }
+  else if (a === 'redo') { if (redoS.length) { const s = redoS.pop(); hist.push(s); pc.putImageData(s, 0, 0); } }
+  else if (a === 'auto') { auto = !auto; b.classList.toggle('on', auto); toast(auto ? 'اشکال خودکار روشن' : 'اشکال خودکار خاموش'); }
+  else if (a === 'neon') { neon = !neon; b.classList.toggle('on', neon); toast(neon ? 'قلم نئون' : 'قلم ساده'); }
+  else if (a === 'bg') { bgCam = !bgCam; v.style.opacity = bgCam ? 1 : 0; toast(bgCam ? 'پس‌زمینه: دوربین' : 'پس‌زمینه: تیره'); }
+  else if (a === 'clear') { pc.clearRect(0, 0, paint.width, paint.height); commit(); }
+  else if (a === 'save') save();
+  else if (a === 'flip') { facing = facing === 'user' ? 'environment' : 'user'; openCam(); }
+}
+document.querySelectorAll('.vb').forEach(b => b.onclick = () => act(b));
+function save() {
+  const o = document.createElement('canvas'); o.width = paint.width; o.height = paint.height;
+  const c = o.getContext('2d'); c.fillStyle = '#0d1117'; c.fillRect(0, 0, o.width, o.height);
+  if (bgCam) { c.save(); if (facing === 'user') { c.translate(o.width, 0); c.scale(-1, 1); } c.drawImage(v, 0, 0, o.width, o.height); c.restore(); }
+  c.drawImage(paint, 0, 0);
+  const a = document.createElement('a'); a.download = 'painting.png'; a.href = o.toDataURL('image/png'); a.click();
+  toast('ذخیره شد');
+}
+
+/* ---------- دوربین ---------- */
+async function openCam() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 720 } }, audio: false });
+  v.srcObject = stream; await v.play();
+  v.style.transform = facing === 'user' ? 'scaleX(-1)' : 'none';
+  const w = v.videoWidth, h = v.videoHeight;
+  box.style.aspectRatio = w + '/' + h;
+  if (paint.width !== w || paint.height !== h) { paint.width = fx.width = w; paint.height = fx.height = h; hist = []; }
+  if (!hist.length) commit();
+}
+$('go').onclick = async () => {
+  $('msg').textContent = 'در حال بارگذاری مدل...';
+  try {
+    await openCam();
+    hands = new Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f });
+    hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.6 });
+    hands.onResults(onResults);
+    $('start').style.display = 'none'; running = true; loop();
+  } catch (e) { $('msg').textContent = 'خطا: ' + (e.message || e) + ' — صفحه باید با https باز بشه و اجازه‌ی دوربین بدی.'; }
+};
+async function loop() { if (!running) return; if (v.readyState >= 2) { try { await hands.send({ image: v }); } catch (e) {} } requestAnimationFrame(loop); }
+
+/* ---------- تشخیص شکل ---------- */
+const D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function perp(p, a, b) { const l = D(a, b); if (!l) return D(p, a); return Math.abs((b.x - a.x) * (a.y - p.y) - (a.x - p.x) * (b.y - a.y)) / l; }
+function rdp(p, e) {
+  if (p.length < 3) return p;
+  let m = 0, k = 0; for (let i = 1; i < p.length - 1; i++) { const d = perp(p[i], p[0], p[p.length - 1]); if (d > m) { m = d; k = i; } }
+  if (m > e) return rdp(p.slice(0, k + 1), e).slice(0, -1).concat(rdp(p.slice(k), e));
+  return [p[0], p[p.length - 1]];
+}
+function prune(v) {
+  let ch = true;
+  while (ch && v.length > 3) {
+    ch = false;
+    for (let i = 0; i < v.length; i++) {
+      const a = v[(i + v.length - 1) % v.length], b = v[i], c = v[(i + 1) % v.length];
+      let t = Math.abs(Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(b.y - a.y, b.x - a.x)); if (t > Math.PI) t = 2 * Math.PI - t;
+      if (t < 0.45) { v.splice(i, 1); ch = true; break; }
+    }
+  }
+  return v;
+}
+function recognize(p) {
+  if (p.length < 8) return null;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, len = 0;
+  p.forEach((q, i) => { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); if (i) len += D(q, p[i - 1]); });
+  const diag = Math.hypot(x1 - x0, y1 - y0); if (diag < 40) return null;
+  const a = p[0], b = p[p.length - 1], gap = D(a, b);
+  if (gap > len * 0.22) { // باز: خط صاف؟
+    let dev = 0; p.forEach(q => dev = Math.max(dev, perp(q, a, b)));
+    return (gap > diag * 0.5 && dev < gap * 0.08 && len / gap < 1.25) ? { t: 'line', a, b } : null;
+  }
+  // بسته: دایره / بیضی
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
+  if (rx > 8 && ry > 8) {
+    const r = p.map(q => Math.hypot((q.x - cx) / rx, (q.y - cy) / ry));
+    const m = r.reduce((s, z) => s + z, 0) / r.length, sd = Math.sqrt(r.reduce((s, z) => s + (z - m) ** 2, 0) / r.length);
+    if (sd / m < 0.09) { const q = rx / ry; return (q > 0.85 && q < 1.18) ? { t: 'circle', cx, cy, r: (rx + ry) / 2 } : { t: 'ellipse', cx, cy, rx, ry }; }
+  }
+  // چندضلعی
+  let v = null;
+  for (const e of [0.06, 0.09, 0.12]) {
+    v = rdp(p, e * diag); if (D(v[0], v[v.length - 1]) < e * diag * 2) v.pop(); v = prune(v);
+    if (v.length <= 4) break;
+  }
+  if (v.length === 3) return { t: 'poly', v };
+  if (v.length === 4) {
+    let ok = true;
+    for (let i = 0; i < 4; i++) { const u = v[i], w = v[(i + 1) % 4]; let ang = Math.abs(Math.atan2(w.y - u.y, w.x - u.x)) % (Math.PI / 2); ang = Math.min(ang, Math.PI / 2 - ang); if (ang > 0.26) ok = false; }
+    return ok ? { t: 'poly', v: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }] } : { t: 'poly', v };
+  }
+  return null;
+}
+function style() { pc.strokeStyle = color; pc.lineCap = pc.lineJoin = 'round'; pc.shadowColor = color; pc.shadowBlur = neon ? size * 1.6 : 0; }
+function drawShape(s) {
+  style(); pc.lineWidth = size; pc.beginPath();
+  if (s.t === 'line') { pc.moveTo(s.a.x, s.a.y); pc.lineTo(s.b.x, s.b.y); }
+  else if (s.t === 'circle') pc.arc(s.cx, s.cy, s.r, 0, 7);
+  else if (s.t === 'ellipse') pc.ellipse(s.cx, s.cy, s.rx, s.ry, 0, 0, 7);
+  else { s.v.forEach((q, i) => i ? pc.lineTo(q.x, q.y) : pc.moveTo(q.x, q.y)); pc.closePath(); }
+  pc.stroke(); pc.shadowBlur = 0;
+}
+const NAMES = { line: 'خط صاف', circle: 'دایره', ellipse: 'بیضی', poly: 'چندضلعی' };
+
+/* ---------- نقاشی ---------- */
+function drawLive() {
+  const n = pts.length; if (n < 2) return;
+  style(); pc.lineWidth = lw; pc.beginPath();
+  const m = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  if (n === 2) { pc.moveTo(pts[0].x, pts[0].y); const e = m(pts[0], pts[1]); pc.lineTo(e.x, e.y); }
+  else { const s = m(pts[n - 3], pts[n - 2]), e = m(pts[n - 2], pts[n - 1]); pc.moveTo(s.x, s.y); pc.quadraticCurveTo(pts[n - 2].x, pts[n - 2].y, e.x, e.y); }
+  pc.stroke(); pc.shadowBlur = 0;
+}
+function finishStroke() {
+  if (!stroke) return; stroke = false;
+  if (pts.length < 3) { pc.putImageData(snap, 0, 0); return; }
+  if (auto) {
+    const s = recognize(pts);
+    if (s) { pc.putImageData(snap, 0, 0); drawShape(s); toast('✓ ' + NAMES[s.t]); }
+  }
+  commit();
+}
+function finishErase() { if (erasing) { erasing = false; commit(); } }
+
+function hoverBtn(cx, cy) {
+  let hit = null;
+  for (const b of document.querySelectorAll('.vb')) { const r = b.getBoundingClientRect(); if (cx > r.left - 6 && cx < r.right + 6 && cy > r.top - 6 && cy < r.bottom + 6) { hit = b; break; } }
+  if (hit !== dwellEl) { if (dwellEl) dwellEl.style.setProperty('--p', 0); dwellEl = hit; dwellT = performance.now(); fired = false; }
+  if (hit && !fired) {
+    const p = (performance.now() - dwellT) / 900; hit.style.setProperty('--p', Math.min(100, p * 100));
+    if (p >= 1) { fired = true; hit.style.setProperty('--p', 0); act(hit); }
+  }
+  return !!hit;
+}
+
+const up = (L, t, p) => D(L[0], L[t]) > D(L[0], L[p]) * 1.08;
+function onResults(r) {
+  fc.clearRect(0, 0, fx.width, fx.height);
+  const L = r.multiHandLandmarks && r.multiHandLandmarks[0];
+  if (!L) { finishStroke(); finishErase(); sm = null; pinch = false; palmN = 0; if (dwellEl) { dwellEl.style.setProperty('--p', 0); dwellEl = null; } $('mode').textContent = 'دستی پیدا نشد'; return; }
+
+  const mir = facing === 'user';
+  const P = p => ({ x: (mir ? 1 - p.x : p.x) * fx.width, y: p.y * fx.height });
+  fc.strokeStyle = '#ffffff44'; fc.lineWidth = 2;
+  [[0,1,2,3,4],[0,5,6,7,8],[9,10,11,12],[13,14,15,16],[0,17,18,19,20],[5,9,13,17]].forEach(s => { fc.beginPath(); s.forEach((i, k) => { const q = P(L[i]); k ? fc.lineTo(q.x, q.y) : fc.moveTo(q.x, q.y); }); fc.stroke(); });
+
+  const scale = D(L[0], L[9]), pr = D(L[4], L[8]) / scale;
+  if (!pinch && pr < 0.25) pinch = true; else if (pinch && pr > 0.38) pinch = false;
+  const palm = !pinch && up(L, 8, 6) && up(L, 12, 10) && up(L, 16, 14) && up(L, 20, 18) && D(L[4], L[17]) > D(L[3], L[17]);
+
+  const a = P(L[4]), b = P(L[8]), t = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  const prev = sm; let spd = 0;
+  if (sm) { const dd = D(t, sm), k = Math.min(0.85, 0.2 + dd / 40); sm = { x: sm.x + (t.x - sm.x) * k, y: sm.y + (t.y - sm.y) * k }; spd = D(prev, sm); } else sm = t;
+
+  const br = box.getBoundingClientRect();
+  const over = hoverBtn(br.left + sm.x / fx.width * br.width, br.top + sm.y / fx.height * br.height);
+
+  let label = '☝️ نشانگر';
+  if (over) { finishStroke(); finishErase(); label = '⏳ انتخاب دکمه'; }
+  else if (pinch) {
+    finishErase(); palmN = 0;
+    if (!stroke) { stroke = true; snap = pc.getImageData(0, 0, paint.width, paint.height); pts = [{ ...sm }]; lw = size; }
+    else { pts.push({ ...sm }); lw += (size * Math.min(1.25, Math.max(0.55, 1.3 - spd / 50)) - lw) * 0.3; drawLive(); }
+    label = '🤏 نقاشی';
+  } else {
+    finishStroke();
+    palmN = palm ? palmN + 1 : 0;
+    if (palmN > 3) {
+      const c = P(L[9]); erasing = true;
+      pc.save(); pc.globalCompositeOperation = 'destination-out'; pc.beginPath(); pc.arc(c.x, c.y, size * 3.5, 0, 7); pc.fill(); pc.restore();
+      fc.strokeStyle = '#fff'; fc.lineWidth = 2; fc.beginPath(); fc.arc(c.x, c.y, size * 3.5, 0, 7); fc.stroke();
+      $('mode').textContent = '🖐️ پاک‌کن'; return;
+    }
+    finishErase();
+  }
+  $('mode').textContent = label;
+
+  fc.fillStyle = pinch && !over ? color : '#ffffffcc';
+  fc.beginPath(); fc.arc(sm.x, sm.y, Math.max(lw / 2 + 3, 8), 0, 7); fc.fill(); fc.strokeStyle = '#000'; fc.lineWidth = 2; fc.stroke();
+}
+</script>
+</body>
+</html>
